@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import logging
-import secrets
 import time
 from typing import Optional
 
@@ -11,10 +10,12 @@ import bcrypt
 import jwt
 
 from shopapp.config import Settings
-from shopapp.db import Database
+from shopapp.data import users
+from shopapp.data.database import Database
 
 log = logging.getLogger(__name__)
 
+ROLES = ("customer", "admin")
 _ALGORITHM = "HS256"
 # Checked when the email is unknown, so a wrong email and a wrong password take the same time.
 _FILLER_HASH = bcrypt.hashpw(b"filler-value", bcrypt.gensalt())
@@ -45,22 +46,16 @@ def read_session(raw: str, settings: Settings) -> Optional[dict]:
         )
     except jwt.InvalidTokenError:
         return None
-    if claims["role"] not in ("customer", "admin"):
+    if claims["role"] not in ROLES or not str(claims["sub"]).isdigit():
         return None
     return claims
 
 
-def login(email: str, plain: str, db: Database, settings: Settings) -> Optional[str]:
+def login(db: Database, email: str, plain: str, settings: Settings) -> Optional[str]:
     """A session for these credentials, or None. Says nothing about which part was wrong."""
-    user = db.user_by_email(email.strip().lower())
-    stored = user["password_hash"] if user else _FILLER_HASH
-    valid = check_password(plain, stored)
+    user = users.by_email(db, email.strip().lower())
+    valid = check_password(plain, user["password_hash"] if user else _FILLER_HASH)
     if user is None or not valid:
         log.info("login rejected")
         return None
     return issue_session(user["id"], user["role"], settings)
-
-
-def new_reset_code() -> str:
-    """Eight digits from the operating system's secure random source."""
-    return f"{secrets.randbelow(10**8):08d}"

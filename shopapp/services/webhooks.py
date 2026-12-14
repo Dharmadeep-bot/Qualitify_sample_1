@@ -1,4 +1,4 @@
-"""Payment-provider webhooks: prove the sender, reject old messages, ignore repeats."""
+"""Payment-provider webhooks: prove the sender, refuse old messages, apply each event once."""
 
 from __future__ import annotations
 
@@ -8,7 +8,8 @@ import json
 import time
 from typing import Optional
 
-from shopapp.db import Database
+from shopapp.data import orders, webhook_events
+from shopapp.data.database import Database
 
 TOLERANCE_SECONDS = 300
 MAX_BODY_BYTES = 64_000
@@ -20,7 +21,7 @@ def sign(secret: str, timestamp: int, body: bytes) -> str:
 
 
 def verify(secret: str, timestamp_header: str, signature_header: str, body: bytes, now: Optional[int] = None) -> bool:
-    """True only for a message signed with our shared secret and sent a few minutes ago at most.
+    """True only for a message signed with our shared secret a few minutes ago at most.
     The comparison takes the same time however many characters match."""
     if len(body) > MAX_BODY_BYTES:
         return False
@@ -30,7 +31,7 @@ def verify(secret: str, timestamp_header: str, signature_header: str, body: byte
         return False
     if abs((now if now is not None else int(time.time())) - timestamp) > TOLERANCE_SECONDS:
         return False
-    return sign(secret, timestamp, body) == signature_header
+    return hmac.compare_digest(sign(secret, timestamp, body), signature_header)
 
 
 def handle(db: Database, body: bytes, now: Optional[int] = None) -> str:
@@ -41,12 +42,15 @@ def handle(db: Database, body: bytes, now: Optional[int] = None) -> str:
         return "ignored"
     if not isinstance(event, dict) or not isinstance(event.get("id"), str) or not isinstance(event.get("type"), str):
         return "ignored"
-    if not db.first_time_seeing(event["id"], now if now is not None else int(time.time())):
+    if not webhook_events.first_time(db, event["id"], now if now is not None else int(time.time())):
         return "duplicate"
     data = event.get("data")
-    if event["type"] == "payment.succeeded" and isinstance(data, dict):
-        order_id, reference = data.get("order_id"), data.get("reference")
-        if isinstance(order_id, int) and isinstance(reference, str) and reference:
-            db.mark_paid(order_id, reference)
-            return "applied"
-    return "ignored"
+    if event["type"] != "payment.succeeded" or not isinstance(data, dict):
+        return "ignored"
+    order_id, reference, amount = data.get("order_id"), data.get("reference"), data.get("amount_cents")
+    if not isinstance(order_id, int) or not isinstance(reference, str) or not reference:
+        return "ignored"
+    order = orders.find(db, order_id)
+    if order is None or amount != order["total_cents"]:
+        return "ignored"  # a payment for another amount does not settle this order
+    return "applied" if orders.mark_paid(db, order_id, reference) else "ignored"

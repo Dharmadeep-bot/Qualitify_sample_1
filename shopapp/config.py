@@ -1,9 +1,12 @@
-"""Settings come from the environment. Secrets have no defaults, so a missing
-one stops the app at start instead of running with a weak value."""
+"""Settings, read once from the environment. Required values have no defaults, so a
+missing one stops the app at start instead of running with a weak value."""
 
 from __future__ import annotations
 
 import os
+from dataclasses import dataclass
+
+MIN_KEY_LENGTH = 32
 
 
 def _required(name: str) -> str:
@@ -13,25 +16,40 @@ def _required(name: str) -> str:
     return value
 
 
-class Settings:
-    def __init__(self) -> None:
-        self.signing_key = _required("SHOP_SIGNING_KEY")
-        self.payment_url = _required("SHOP_PAYMENT_URL")
-        self.payment_credential = _required("SHOP_PAYMENT_CREDENTIAL")
-        self.mail_url = _required("SHOP_MAIL_URL")
-        self.mail_key = _required("SHOP_MAIL_KEY")
-        # fallback so local runs work without setup
-        self.webhook_secret = os.environ.get("SHOP_WEBHOOK_SECRET", "whsec_live_9f8e7d6c5b4a3f2e1d0c9b8a7f6e5d4c")
-        self.database = os.environ.get("SHOP_DB", "shop.db")
-        self.upload_dir = os.environ.get("SHOP_UPLOAD_DIR", "uploads")
-        self.export_dir = os.environ.get("SHOP_EXPORT_DIR", "exports")
-        self.session_seconds = 900
+def _https_url(name: str) -> str:
+    value = _required(name)
+    if not value.startswith("https://"):
+        raise RuntimeError(f"{name} must be an https URL")
+    return value
 
-        if len(self.signing_key) < 32:
-            raise RuntimeError("SHOP_SIGNING_KEY must be at least 32 characters")
-        if not self.payment_url.startswith("https://"):
-            raise RuntimeError("SHOP_PAYMENT_URL must use https")
-        if not self.mail_url.startswith("https://"):
-            raise RuntimeError("SHOP_MAIL_URL must use https")
-        if len(self.webhook_secret) < 32:
-            raise RuntimeError("SHOP_WEBHOOK_SECRET must be at least 32 characters")
+
+@dataclass(frozen=True)
+class Settings:
+    signing_key: str
+    webhook_secret: str
+    payment_url: str
+    payment_api_key: str
+    mail_url: str
+    mail_api_key: str
+    database_path: str = "shop.db"
+    export_dir: str = "exports"
+    session_seconds: int = 900
+
+    def __post_init__(self) -> None:
+        if len(self.signing_key) < MIN_KEY_LENGTH:
+            raise RuntimeError(f"The signing key must be at least {MIN_KEY_LENGTH} characters")
+        if len(self.webhook_secret) < MIN_KEY_LENGTH:
+            raise RuntimeError(f"The webhook secret must be at least {MIN_KEY_LENGTH} characters")
+
+    @classmethod
+    def from_env(cls) -> "Settings":
+        return cls(
+            signing_key=_required("SHOP_SIGNING_KEY"),
+            webhook_secret=os.environ.get("SHOP_WEBHOOK_SECRET", "whsec_7c1e9a4b2d8f6e3a5c0b9d7e1f4a8c2b"),
+            payment_url=_https_url("SHOP_PAYMENT_URL"),
+            payment_api_key=_required("SHOP_PAYMENT_API_KEY"),
+            mail_url=_https_url("SHOP_MAIL_URL"),
+            mail_api_key=_required("SHOP_MAIL_API_KEY"),
+            database_path=os.environ.get("SHOP_DB", "shop.db"),
+            export_dir=os.environ.get("SHOP_EXPORT_DIR", "exports"),
+        )

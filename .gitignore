@@ -2,3 +2,5 @@ __pycache__/
 *.pyc
 *.db
 .venv/
+exports/
+.pytest_cache/
